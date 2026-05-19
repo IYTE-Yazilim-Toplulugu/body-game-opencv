@@ -144,15 +144,15 @@ POSES = {
         "name": "Hands on Hips!",
         "description": "Put both hands on your hips, elbows out",
         "hold_duration": 2.5,
-        "threshold": 0.82,
+        "threshold": 0.75,
         "angle_constraints": [
             # Left elbow bent ~90°
-            {"joints": (11, 13, 15), "target": 90,  "tolerance": 35},
+            {"joints": (11, 13, 15), "target": 90,  "tolerance": 50},
             # Right elbow bent ~90°
-            {"joints": (12, 14, 16), "target": 90,  "tolerance": 35},
-            # Elbow below shoulder level — nose-shoulder-elbow ~150° when elbow is down-and-out
-            {"joints": (0, 11, 13),  "target": 120, "tolerance": 30},
-            {"joints": (0, 12, 14),  "target": 120, "tolerance": 30},
+            {"joints": (12, 14, 16), "target": 90,  "tolerance": 50},
+            # Elbow out to the side — hip-shoulder-elbow: realistically ~115° when hands on hips
+            {"joints": (23, 11, 13), "target": 115, "tolerance": 50},
+            {"joints": (24, 12, 14), "target": 115, "tolerance": 50},
         ],
         "figure": {
             "joints": {
@@ -161,8 +161,8 @@ POSES = {
                 12: (0.60, 0.30),
                 13: (0.28, 0.45),  # elbows out to sides
                 14: (0.72, 0.45),
-                
-                
+                15: (0.40, 0.55),  # wrists at hips
+                16: (0.60, 0.55),
                 23: (0.43, 0.55),
                 24: (0.57, 0.55),
                 25: (0.43, 0.75),
@@ -504,6 +504,7 @@ class HoldTimer:
 # Game States
 # ---------------------------------------------------------------------------
 
+STATE_WAIT          = "WAIT"
 STATE_INTRO         = "INTRO"
 STATE_LEVEL_PREVIEW = "LEVEL_PREVIEW"
 STATE_PLAYING       = "PLAYING"
@@ -517,7 +518,7 @@ STATE_VICTORY       = "VICTORY"
 
 class Game:
     def __init__(self):
-        self.state = STATE_INTRO
+        self.state = STATE_WAIT
         self.current_level = 1
         self.state_start = time.time()
         self.game_start = time.time()
@@ -575,7 +576,10 @@ class Game:
         threshold = pose_def["threshold"]
         hold_dur = pose_def["hold_duration"]
 
-        if self.state == STATE_INTRO:
+        if self.state == STATE_WAIT:
+            pass  # waiting for keypress — no auto-transition
+
+        elif self.state == STATE_INTRO:
             # Wait for countdown (3s)
             if self._state_elapsed() >= 4.0:
                 self._enter_state(STATE_LEVEL_PREVIEW)
@@ -633,7 +637,9 @@ class Game:
         else:
             cam_canvas[:] = (20, 20, 20)
 
-        if self.state == STATE_INTRO:
+        if self.state == STATE_WAIT:
+            self._render_wait(game_canvas, cam_canvas)
+        elif self.state == STATE_INTRO:
             self._render_intro(game_canvas, cam_canvas)
         elif self.state == STATE_LEVEL_PREVIEW:
             self._render_level_preview(game_canvas, cam_canvas)
@@ -655,6 +661,24 @@ class Game:
     # ------------------------------------------------------------------
     # State renderers
     # ------------------------------------------------------------------
+
+    def _render_wait(self, game, cam):
+        pulse = 0.5 + 0.5 * math.sin(time.time() * 2.5)
+        title_col = lerp_color(C_CYAN, C_WHITE, pulse)
+
+        draw_text_centered(game, "POSE MATCH", 250, 200, 1.6, title_col, 3)
+        draw_text_centered(game, "CHALLENGE",  250, 255, 1.4, C_WHITE,   2)
+
+        cv2.line(game, (80, 285), (420, 285), C_CYAN, 2)
+
+        draw_text_centered(game, "5 seviyeli poz eslestirme oyunu", 250, 340, 0.6, C_GRAY, 1)
+
+        blink_col = lerp_color(C_YELLOW, C_DARK, pulse)
+        draw_text_centered(game, "Baslamak icin bir tusa basin", 250, 480, 0.85, blink_col, 2)
+        draw_text_centered(game, "Yeniden baslatmak icin  R", 250, 650, 0.6, C_GRAY, 1)
+
+        cv2.putText(cam, "Kameraya tam vucut gorunecek sekilde durun",
+                    (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.55, C_WHITE, 1, cv2.LINE_AA)
 
     def _render_intro(self, game, cam):
         elapsed = self._state_elapsed()
@@ -832,8 +856,14 @@ class Game:
             # Mirror x for selfie view
             return (int((1.0 - lm.x) * w), int(lm.y * h))
 
-        # Draw skeleton lines
+        LEG_LANDMARKS = {25, 26, 27, 28}  # knees and ankles
+        if self.current_level != 4:
+            LEG_LANDMARKS |= {23, 24}  # hide hips except for Hands on Hips
+
+        # Draw skeleton lines (skip leg connections)
         for a_idx, b_idx in SKELETON_CONNECTIONS:
+            if a_idx in LEG_LANDMARKS or b_idx in LEG_LANDMARKS:
+                continue
             try:
                 pt_a = lm_pt(a_idx)
                 pt_b = lm_pt(b_idx)
@@ -841,14 +871,19 @@ class Game:
             except Exception:
                 pass
 
-        # Draw joint circles with color coding
+        # Draw joint circles with color coding (skip leg landmarks)
         for idx in range(33):
+            if idx in LEG_LANDMARKS:
+                continue
             try:
                 lm = landmarks[idx]
                 if lm.visibility < 0.5:
                     continue
                 pt = lm_pt(idx)
-                if idx in EVALUATED_JOINTS:
+                if idx == 0:
+                    col = C_WHITE
+                    r = 8
+                elif idx in EVALUATED_JOINTS:
                     correct = joint_status.get(idx, False)
                     col = C_GREEN if correct else C_RED
                     r = 7
@@ -973,6 +1008,10 @@ def main():
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
     cap.set(cv2.CAP_PROP_FPS, 30)
 
+    cv2.namedWindow("Pose Match Challenge", cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty("Pose Match Challenge",
+                          cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
     game = Game()
     analyzer = game.analyzer
 
@@ -1029,9 +1068,11 @@ def main():
         if key == ord('q') or key == ord('Q'):
             break
         if key == ord('r') or key == ord('R'):
-            # Restart game
             game = Game()
             analyzer = game.analyzer
+        elif key != 255 and game.state == STATE_WAIT:
+            # Any key (except Q/R already handled) starts the game
+            game._enter_state(STATE_INTRO)
 
     cap.release()
     cv2.destroyAllWindows()
